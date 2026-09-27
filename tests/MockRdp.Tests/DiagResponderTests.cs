@@ -59,6 +59,20 @@ public class DiagResponderTests
     }
 
     [Fact]
+    public void ScreenshotRequest_ReturnsScreenshotWithImageBytes()
+    {
+        var req = VarintField(1, 240);                                   // ScreenshotRequest.max_width = 240
+        var env = Cat(VarintField(1, 7), LenField(84, req));
+        var resp = DiagResponder.Respond(Frame(env));
+
+        Assert.NotNull(resp);
+        var (reqId, body) = Parse(resp!);
+        Assert.Equal(7UL, reqId);
+        Assert.Equal(85, body);              // Screenshot
+        Assert.True(resp!.Length > 5000);    // carries the synthetic image payload
+    }
+
+    [Fact]
     public void UnknownRequest_GetsError()
     {
         var env = Cat(VarintField(1, 5), LenField(50, VarintField(1, 0))); // ProcessListRequest (field 50)

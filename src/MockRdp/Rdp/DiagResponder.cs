@@ -13,6 +13,7 @@ public static class DiagResponder
 {
     // Envelope oneof field numbers.
     private const int FHello = 10, FCapabilities = 11, FError = 12, FPing = 20;
+    private const int FScreenshotRequest = 84, FScreenshot = 85;
 
     /// <summary>Given one framed request, returns a framed response, or null if it can't parse it.</summary>
     public static byte[]? Respond(ReadOnlySpan<byte> framed, string agentBuild = "mock-rdp diag responder")
@@ -56,6 +57,7 @@ public static class DiagResponder
         {
             FHello => Frame(BuildEnvelope(requestId, FCapabilities, BuildCapabilities(helloVersion, agentBuild))),
             FPing  => pingBody is null ? null : Frame(BuildEnvelope(requestId, FPing, pingBody)),
+            FScreenshotRequest => Frame(BuildEnvelope(requestId, FScreenshot, BuildScreenshot())),
             0      => null,                                                            // no recognised body
             _      => Frame(BuildEnvelope(requestId, FError, BuildError(1, "not supported by the mock"))),
         };
@@ -71,9 +73,54 @@ public static class DiagResponder
         WriteBoolField(w, 10, true);                     // sysinfo
         WriteBoolField(w, 11, true);                     // counters
         WriteBoolField(w, 12, true);                     // process_list
+        WriteBoolField(w, 18, true);                     // screenshot
         WriteVarintField(w, 21, 64 * 1024);              // max_chunk_bytes
         return w.ToArray();
     }
+
+    // Screenshot { bytes jpeg = 1; uint32 width = 2; uint32 height = 3; }. The bytes are actually a
+    // small uncompressed BMP (a synthetic "mock desktop"); the viewer decodes by format-sniffing, so
+    // it doesn't have to be a real JPEG — and this needs no image library in the mock.
+    private static byte[] BuildScreenshot()
+    {
+        const int W = 240, H = 135;
+        var bmp = BuildBmp(W, H);
+        var w = new ByteWriter();
+        WriteTag(w, 1, 2); WriteVarint(w, (ulong)bmp.Length); w.WriteBytes(bmp);   // jpeg (bytes)
+        WriteVarintField(w, 2, W);                                                  // width
+        WriteVarintField(w, 3, H);                                                  // height
+        return w.ToArray();
+    }
+
+    private static byte[] BuildBmp(int width, int height)
+    {
+        int rowBytes = width * 3;
+        int pad = (4 - rowBytes % 4) % 4;
+        int dataSize = (rowBytes + pad) * height;
+        var w = new ByteWriter();
+        // BITMAPFILEHEADER (14)
+        w.WriteBytes([(byte)'B', (byte)'M']);
+        WriteU32(w, (uint)(14 + 40 + dataSize)); WriteU32(w, 0); WriteU32(w, 14 + 40);
+        // BITMAPINFOHEADER (40)
+        WriteU32(w, 40); WriteU32(w, (uint)width); WriteU32(w, (uint)height);
+        WriteU16(w, 1); WriteU16(w, 24); WriteU32(w, 0); WriteU32(w, (uint)dataSize);
+        WriteU32(w, 0); WriteU32(w, 0); WriteU32(w, 0); WriteU32(w, 0);
+        // pixels, bottom-up, BGR: dark navy field with a teal border (a "mock desktop" placeholder)
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                bool border = x < 3 || x >= width - 3 || y < 3 || y >= height - 3;
+                if (border) { w.WriteUInt8(190); w.WriteUInt8(210); w.WriteUInt8(60); }   // B,G,R teal
+                else        { w.WriteUInt8(40);  w.WriteUInt8(30);  w.WriteUInt8(26); }   // B,G,R navy
+            }
+            for (int p = 0; p < pad; p++) w.WriteUInt8(0);
+        }
+        return w.ToArray();
+    }
+
+    private static void WriteU16(ByteWriter w, int v) { w.WriteUInt8((byte)v); w.WriteUInt8((byte)(v >> 8)); }
+    private static void WriteU32(ByteWriter w, uint v) { w.WriteUInt8((byte)v); w.WriteUInt8((byte)(v >> 8)); w.WriteUInt8((byte)(v >> 16)); w.WriteUInt8((byte)(v >> 24)); }
 
     private static byte[] BuildError(uint code, string message)
     {
