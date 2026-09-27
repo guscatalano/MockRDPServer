@@ -1498,7 +1498,12 @@ public sealed class RdpConnection(TcpClient tcp, X509Certificate2 cert, ILogger 
         if (name.StartsWith("dvc::diag::", StringComparison.Ordinal))
         {
             LogChannel(name, true, complete.Length, "diag request");
-            var diagReply = DiagResponder.Respond(complete);
+            // Screenshots return the real session image the mock is rendering (the fake desktop).
+            var diagReply = DiagResponder.Respond(complete, screenshot: () =>
+            {
+                try { return _desktop is { } d ? d.EncodeJpeg(320, 55) : null; }
+                catch { return null; }
+            });
             if (diagReply is not null)
             {
                 foreach (var p in Dvc.BuildData(msg.ChannelId, diagReply)) await SendDvcAsync(p, ct);

@@ -1210,6 +1210,21 @@ public sealed class FakeDesktop : IDisposable
 
     public void SavePng(string path) => _fb.SaveAsPng(path);
 
+    /// <summary>Encode the current framebuffer (what the client sees) as a downscaled JPEG — used to
+    /// answer the RDPeek plugin's screenshot request with the real session image.</summary>
+    public (byte[] Jpeg, int Width, int Height) EncodeJpeg(int maxWidth, int quality)
+    {
+        int tw = Math.Min(maxWidth <= 0 ? 320 : maxWidth, Width);
+        int th = Math.Max(1, (int)((long)Height * tw / Width));
+        using var clone = _fb.Clone(x => x.Resize(tw, th));
+        using var ms = new MemoryStream();
+        clone.SaveAsJpeg(ms, new SixLabors.ImageSharp.Formats.Jpeg.JpegEncoder
+        {
+            Quality = quality is >= 1 and <= 100 ? quality : 60,
+        });
+        return (ms.ToArray(), tw, th);
+    }
+
     /// <summary>Tiles whose pixels changed since the previous call (all tiles on first call).</summary>
     public IEnumerable<(int X, int Y, int W, int H, ushort[] Pixels)> DirtyTiles(int tile = 64)
     {

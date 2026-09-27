@@ -15,8 +15,11 @@ public static class DiagResponder
     private const int FHello = 10, FCapabilities = 11, FError = 12, FPing = 20;
     private const int FScreenshotRequest = 84, FScreenshot = 85;
 
-    /// <summary>Given one framed request, returns a framed response, or null if it can't parse it.</summary>
-    public static byte[]? Respond(ReadOnlySpan<byte> framed, string agentBuild = "mock-rdp diag responder")
+    /// <summary>Given one framed request, returns a framed response, or null if it can't parse it.
+    /// <paramref name="screenshot"/>, when supplied, provides the real session image (the fake desktop)
+    /// for a ScreenshotRequest; otherwise a synthetic placeholder is returned.</summary>
+    public static byte[]? Respond(ReadOnlySpan<byte> framed, string agentBuild = "mock-rdp diag responder",
+                                  Func<(byte[] Image, int Width, int Height)?>? screenshot = null)
     {
         if (framed.Length < 4) return null;
         int len = framed[0] | framed[1] << 8 | framed[2] << 16 | framed[3] << 24;
@@ -57,7 +60,7 @@ public static class DiagResponder
         {
             FHello => Frame(BuildEnvelope(requestId, FCapabilities, BuildCapabilities(helloVersion, agentBuild))),
             FPing  => pingBody is null ? null : Frame(BuildEnvelope(requestId, FPing, pingBody)),
-            FScreenshotRequest => Frame(BuildEnvelope(requestId, FScreenshot, BuildScreenshot())),
+            FScreenshotRequest => Frame(BuildEnvelope(requestId, FScreenshot, BuildScreenshot(screenshot))),
             0      => null,                                                            // no recognised body
             _      => Frame(BuildEnvelope(requestId, FError, BuildError(1, "not supported by the mock"))),
         };
@@ -81,14 +84,25 @@ public static class DiagResponder
     // Screenshot { bytes jpeg = 1; uint32 width = 2; uint32 height = 3; }. The bytes are actually a
     // small uncompressed BMP (a synthetic "mock desktop"); the viewer decodes by format-sniffing, so
     // it doesn't have to be a real JPEG — and this needs no image library in the mock.
-    private static byte[] BuildScreenshot()
+    private static byte[] BuildScreenshot(Func<(byte[] Image, int Width, int Height)?>? provider)
     {
-        const int W = 240, H = 135;
-        var bmp = BuildBmp(W, H);
+        // Prefer the real session image (the fake desktop the mock renders); fall back to a synthetic
+        // BMP. Both are valid image bytes — the viewer decodes by format-sniffing.
+        byte[] image; int width, height;
+        (byte[] Image, int Width, int Height)? shot = null;
+        try { shot = provider?.Invoke(); } catch { shot = null; }
+        if (shot is { } s)
+        {
+            image = s.Image; width = s.Width; height = s.Height;
+        }
+        else
+        {
+            width = 240; height = 135; image = BuildBmp(width, height);
+        }
         var w = new ByteWriter();
-        WriteTag(w, 1, 2); WriteVarint(w, (ulong)bmp.Length); w.WriteBytes(bmp);   // jpeg (bytes)
-        WriteVarintField(w, 2, W);                                                  // width
-        WriteVarintField(w, 3, H);                                                  // height
+        WriteTag(w, 1, 2); WriteVarint(w, (ulong)image.Length); w.WriteBytes(image);   // jpeg (bytes)
+        WriteVarintField(w, 2, (ulong)width);                                          // width
+        WriteVarintField(w, 3, (ulong)height);                                         // height
         return w.ToArray();
     }
 
