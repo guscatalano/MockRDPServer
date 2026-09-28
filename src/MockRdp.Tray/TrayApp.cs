@@ -138,6 +138,13 @@ internal sealed class TrayApp : IDisposable
             aad.DropDownItems.Add(new ToolStripMenuItem(preset.Label, null, (_, _) => ConnectRdsAad(preset)));
         _menu.Items.Add(aad);
 
+        // RDPeek test path: real mstsc with the frictionless settings RDPeek's DVC workbench needs —
+        // authentication level 0 (connect, don't warn) + NLA off, so the TLS-only mock isn't dropped at MCS.
+        var rdpeek = new ToolStripMenuItem("Connect with mstsc (RDPeek test)");
+        foreach (var preset in Presets)
+            rdpeek.DropDownItems.Add(new ToolStripMenuItem(preset.Label, null, (_, _) => ConnectRdpeek(preset)));
+        _menu.Items.Add(rdpeek);
+
         // Port — presets plus a custom entry.
         var portMenu = new ToolStripMenuItem("Port");
         foreach (var p in PortPresets)
@@ -451,6 +458,27 @@ internal sealed class TrayApp : IDisposable
         }
     }
 
+    /// <summary>Launch real mstsc against the mock with frictionless settings for RDPeek DVC testing:
+    /// no cert-identity warning, no NLA drop at MCS. Reuses the same per-server cert pin the server
+    /// applies at start-up (via <see cref="StartServer"/>), so mstsc accepts the self-signed dev cert.</summary>
+    private void ConnectRdpeek(Preset preset)
+    {
+        if (!Running) StartServer();
+        try
+        {
+            var path = Path.Combine(Path.GetTempPath(), "mock-rdpeek.rdp");
+            File.WriteAllText(path, RdpRdpeek(preset), Encoding.ASCII);
+            Process.Start(new ProcessStartInfo("mstsc.exe", $"\"{path}\"") { UseShellExecute = true });
+            Balloon($"Launched mstsc → 127.0.0.1:{_port} (RDPeek test: no cert warning, no NLA). "
+                + "Windows may ask once to allow the .rdp file.");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Couldn't launch Remote Desktop:\n" + ex.Message, "Mock RDP",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     private void ConnectFreeRdp(Preset p)
     {
         if (!Running) StartServer();
@@ -643,6 +671,25 @@ internal sealed class TrayApp : IDisposable
         sb.AppendLine($"redirectsmartcards:i:{(_redir.SmartCards ? 1 : 0)}");
         sb.AppendLine($"redirectcomports:i:{(_redir.ComPorts ? 1 : 0)}");
         sb.AppendLine($"audiomode:i:{(_redir.Audio ? 0 : 2)}");
+        return sb.ToString();
+    }
+
+    /// <summary>A minimal, frictionless .rdp for launching real mstsc against the mock for RDPeek DVC
+    /// testing. <c>authentication level:i:0</c> ("connect and don't warn") skips the cert-identity
+    /// warning that otherwise hangs the unattended connect, and <c>enablecredsspsupport:i:0</c> drops
+    /// NLA so mstsc requests plain SSL — the only thing the TLS-only mock offers, which is otherwise
+    /// dropped at MCS. Mirrors RDPeek's bootstrap fix (AuthenticationLevel=0).</summary>
+    private string RdpRdpeek(Preset p)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"full address:s:127.0.0.1:{_port}");
+        sb.AppendLine("authentication level:i:0");   // connect and don't warn — skip the cert-identity warning
+        sb.AppendLine("enablecredsspsupport:i:0");    // no NLA — mstsc requests plain SSL, which the mock speaks
+        sb.AppendLine("prompt for credentials:i:0");
+        sb.AppendLine("screen mode id:i:1");
+        sb.AppendLine($"desktopwidth:i:{p.Width}");
+        sb.AppendLine($"desktopheight:i:{p.Height}");
+        if (_redir.Drives) sb.AppendLine("drivestoredirect:s:*");
         return sb.ToString();
     }
 
